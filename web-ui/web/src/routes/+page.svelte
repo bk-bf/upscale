@@ -377,7 +377,7 @@
         <input bind:value={sTarget} placeholder="/mnt/media/tv-4k/show" />
       </label>
       <label>Archive
-        <input bind:value={sArchive} disabled={sDelete} placeholder="/mnt/media/archive/show" />
+        <input bind:value={sArchive} disabled={sDelete} placeholder="empty: originals go to ~/.upscale/originals" />
       </label>
       <label>Scratch
         <input bind:value={sScratch} placeholder="leave empty for the device default" />

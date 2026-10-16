@@ -47,6 +47,10 @@ STATE=${STATE:-$HOME/.upscale-ep}
 
 mkdir -p "$STATE"
 JOB="$STATE/job"; PAUSE="$STATE/pause"; STOP="$STATE/stop"; LOG="$STATE/log"
+LOG_CAP=5000000
+if [ "$(stat -c%s "$LOG" 2>/dev/null || echo 0)" -gt "$LOG_CAP" ]; then
+  tail -c 1000000 "$LOG" > "$LOG.tmp" && mv -f "$LOG.tmp" "$LOG"
+fi
 say(){ printf '%s  %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$LOG" >&2; }
 die(){ printf 'upscale-ep: %s\n' "$*" >&2; exit 1; }
 pngs(){ find "$1" -maxdepth 1 -name '*.png' -type f 2>/dev/null | wc -l; }
@@ -532,6 +536,7 @@ EOF
 
   mv "$OUT.part" "$OUT"
   rm -rf "$FRAMES" "$UP" "$W/shard" "$SEGDIR"
+  rmdir "$W" 2>/dev/null || true
   rm -f "$JOB" "$STATE/started"
   say "processed $final frames, $(du -h "$OUT" | cut -f1)"
 }

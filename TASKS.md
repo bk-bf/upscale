@@ -36,8 +36,8 @@ any extension, no probing, no archive lookup, no ignore-by-glob.
       ```
   - `--size 2` replaces the implicit 2x.
   - `--delete` or `--archive <dir>` replaces the current in-place archive dance.
-  - `.upscaleignore` still works, placed in the source dir — but excluding an
-    episode becomes "move it out of the source dir", which needs no feature.
+  - ignore globs now live in `~/.upscale/ignore.d/`; excluding an
+    episode is still "move it out of the source dir", which needs no feature.
 - [x] **Deleted `SRC_EXT` and everything that keyed off it**, including
       `archived_for()` and the source-vs-output disambiguation.
 

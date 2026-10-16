@@ -459,3 +459,14 @@ the archive protects nothing and risks the source.
 extension. `SRC_EXT` was added so `.mkv` sources work; it silently turned an
 ordering that was merely careful into one that was destructive. When a format
 assumption changes, re-check every place that relied on paths being distinct.
+
+## Hidden files in the library
+
+Working state lived in the media tree: `.upscale-originals`, `.upscale-src`,
+`.upscaleignore`, `.upscale-run.log`, `.splice-*`, `.yeet-tmp`,
+`.eNN-before-mkvmerge.mkv`, and `.<name>.part` temps that a killed run left
+behind. Jellyfin and Sonarr ignore dotfiles, so none of it was visible until the
+disk filled. Everything now lives in `~/.upscale` (see README, "State"), temps
+are recorded as they are created and swept on the next start, and originals are
+pruned after `--keep-days`. The library folders were deleted on 2026-10-16;
+their manifests are in `~/.upscale/migrated/` and were imported into the ledger.

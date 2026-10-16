@@ -20,7 +20,7 @@ absent from an archive.
 Before this, sources and results shared a tree, and roughly 2000 of 2600 lines
 existed to undo that: `SRC_EXT` guessing which files were sources, an archive
 lookup distinguishing a delivered master from its own source, absolute episode
-numbers and parities selecting a subset, `.upscaleignore` re-excluding what
+numbers and parities selecting a subset, a per-folder ignore file re-excluding what
 those wrongly included, and a picture-content identity check because the
 transfer renamed everything to `src.avi`.
 
@@ -44,6 +44,14 @@ sharing a location or a name. If it is, separate them instead.
 - **`upscale` writes `~/.upscale/run/state.json`; the UI reads it.** One writer.
   If the UI ever needs to know something new, `upscale` should write it, not
   work it out again.
+
+## State lives outside the library
+
+Nothing `upscale` keeps goes in the media tree: originals, the `done.tsv`
+ledger, staging, run files and ignore lists are all under `~/.upscale`. If a
+change would write a dotfile next to the media, the state belongs in that
+directory instead. "Done" is the ledger, never the presence of a file or an
+extension. `./test-upscale` exercises this with a stub device in under a minute.
 
 ## Testing
 

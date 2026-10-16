@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+set -uo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+T=$(mktemp -d /tmp/upscale-test.XXXXXX)
+trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
+
+mkdir -p "$T/bin" "$T/dev/.local/libexec"
+cat > "$T/bin/ssh" <<'EOF'
+#!/usr/bin/env bash
+while [ $# -gt 0 ]; do
+  case "$1" in -o|-p) shift 2 ;; -*) shift ;; *) break ;; esac
+done
+shift
+HOME=$STUB_DEVICE_HOME exec bash -c "$*"
+EOF
+cat > "$T/dev/.local/libexec/upscale-worker" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = process ] || exit 1
+if [ -e "$STUB_DEVICE_HOME/truncate" ]; then head -c 3000 "$2" > "$3"; else cp -- "$2" "$3"; fi
+EOF
+chmod +x "$T/bin/ssh" "$T/dev/.local/libexec/upscale-worker"
+export PATH="$T/bin:$PATH" STUB_DEVICE_HOME="$T/dev"
+
+fails=0
+ok(){ printf '  ok    %s\n' "$1"; }
+bad(){ printf '  FAIL  %s\n' "$1"; fails=$((fails+1)); }
+check(){ if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+video(){ ffmpeg -v error -f lavfi -i "testsrc=size=$2:rate=10" -t 1 -c:v libx264 -pix_fmt yuv420p -y "$1"; }
+
+fresh(){
+  rm -rf "$T/state" "$T/src" "$T/tgt" "$T/arc" "$T/dev/upscale-work" "$T/dev/truncate"
+  mkdir -p "$T/src" "$T/tgt"
+  export UPSCALE_STATE="$T/state"
+}
+
+up(){ "$HERE/upscale" "$@" >"$T/out" 2>&1; }
+dev=(--device "stub=localhost")
+
+echo "a file is taken, published, archived, ledgered; nothing is left behind"
+fresh
+video "$T/src/Show - S01E01 - One.mkv" 320x240
+up --source "$T/src" --target "$T/tgt" "${dev[@]}"
+check "result in the target" '[ -s "$T/tgt/Show - S01E01 - One.mkv" ]'
+check "source left the source directory" '[ ! -e "$T/src/Show - S01E01 - One.mkv" ]'
+check "original archived under the state directory" '[ -n "$(find "$T/state/originals" -type f -name "Show - S01E01 - One.mkv")" ]'
+check "ledger names the episode" 'grep -q "^Show - S01E01 - One	" "$T/state/done.tsv"'
+check "staging is empty" '[ -z "$(find "$T/state/stage" -type f)" ]'
+check "no dotfile in the target" '[ -z "$(find "$T/tgt" -name ".*")" ]'
+check "no dotfile in the source" '[ -z "$(find "$T/src" -name ".*")" ]'
+check "device scratch holds no source or result" '[ -z "$(find "$T/dev/upscale-work" -name "*.mkv")" ]'
+
+echo "a finished master is never a source"
+fresh
+video "$T/src/Show - S01E02 - Two.mkv" 320x240
+up ledger import test - <<<$'1000\t2026-08-23\tSeason 1/Show - S01E02 - Two.avi'
+up --source "$T/src" --target "$T/tgt" "${dev[@]}"
+check "ledger match by stem, whatever the extension" '[ -e "$T/src/Show - S01E02 - Two.mkv" ] && [ -z "$(ls "$T/tgt")" ]'
+check "the page is told why" 'grep -q "Show - S01E02 - Two.mkv" "$T/state/run/stub/skipped" && grep -q "done" "$T/state/run/stub/skipped"'
+
+echo "a tall file is a master or native HD, not a source"
+fresh
+video "$T/src/Show - S01E03 - Three.mkv" 640x480
+up --source "$T/src" --target "$T/tgt" "${dev[@]}" --max-height 300
+check "left alone" '[ -e "$T/src/Show - S01E03 - Three.mkv" ] && [ -z "$(ls "$T/tgt")" ]'
+check "reason recorded" 'grep -q "tall 480" "$T/state/run/stub/skipped"'
+
+echo "ignore lists live in the state directory"
+fresh
+video "$T/src/Show - S01E04 - Four.mkv" 320x240
+mkdir -p "$T/state/ignore.d"; printf 'Show - S01E04 - *\n' > "$T/state/ignore.d/Show"
+up --source "$T/src" --target "$T/tgt" "${dev[@]}"
+check "ignored file is not taken" '[ -e "$T/src/Show - S01E04 - Four.mkv" ] && [ -z "$(ls "$T/tgt")" ]'
+: > "$T/src/.upscaleignore"
+up --source "$T/src" --target "$T/tgt" "${dev[@]}"
+check "a stray .upscaleignore is refused, not silently dropped" 'grep -q "no longer read" "$T/out"'
+
+echo "a truncated result is not published and costs the source nothing"
+fresh
+video "$T/src/Show - S01E05 - Five.mkv" 320x240
+: > "$T/dev/truncate"
+up --source "$T/src" --target "$T/tgt" "${dev[@]}" --keep-days 1
+check "source still there" '[ -e "$T/src/Show - S01E05 - Five.mkv" ]'
+check "target empty" '[ -z "$(find "$T/tgt" -type f)" ]'
+check "nothing archived, nothing ledgered" '[ -z "$(find "$T/state/originals" -type f 2>/dev/null)" ] && [ ! -s "$T/state/done.tsv" ]'
+
+echo "a publish that fails leaves the original recoverable and no temp behind"
+fresh
+video "$T/src/Show - S01E06 - Six.mkv" 320x240
+chmod a-w "$T/tgt"
+up --source "$T/src" --target "$T/tgt" "${dev[@]}"
+chmod u+w "$T/tgt"
+check "source kept" '[ -e "$T/src/Show - S01E06 - Six.mkv" ]'
+check "archive already holds the original" '[ -n "$(find "$T/state/originals" -type f -name "Show - S01E06 - Six.mkv")" ]'
+check "not ledgered" '[ ! -s "$T/state/done.tsv" ]'
+check "no temp in the target" '[ -z "$(find "$T/tgt" -mindepth 1)" ]'
+up --source "$T/src" --target "$T/tgt" "${dev[@]}"
+check "the next run finishes it" '[ -s "$T/tgt/Show - S01E06 - Six.mkv" ] && [ ! -e "$T/src/Show - S01E06 - Six.mkv" ]'
+
+echo "source and target may not be one place"
+fresh
+video "$T/src/Show - S01E07 - Seven.mkv" 320x240
+up --source "$T/src" --target "$T/src" "${dev[@]}"
+check "same directory refused" 'grep -q "same directory" "$T/out"'
+ln -s "$T/src" "$T/link"
+up --source "$T/src" --target "$T/link" "${dev[@]}"
+check "same directory through a symlink refused" 'grep -q "same directory" "$T/out"'
+check "the original is untouched" '[ -s "$T/src/Show - S01E07 - Seven.mkv" ]'
+rm -f "$T/link"
+up --source "$T/src" --target "$T/tgt" --archive "$T/src" "${dev[@]}"
+check "archive may not be the source" 'grep -q "archive is the source" "$T/out"'
+
+echo "a source left behind by a crash after publishing is retired, not redone"
+fresh
+video "$T/src/Show - S01E08 - Eight.mkv" 320x240
+cp "$T/src/Show - S01E08 - Eight.mkv" "$T/tgt/"
+sz=$(stat -c%s "$T/src/Show - S01E08 - Eight.mkv")
+printf 'Show - S01E08 - Eight\t%s\t2026-10-16\trun\n' "$sz" > /dev/null
+mkdir -p "$T/state"; printf 'Show - S01E08 - Eight\t%s\t2026-10-16\trun\n' "$sz" > "$T/state/done.tsv"
+up --source "$T/src" --target "$T/tgt" "${dev[@]}"
+check "leftover archived and removed" '[ ! -e "$T/src/Show - S01E08 - Eight.mkv" ] && [ -n "$(find "$T/state/originals" -type f)" ]'
+check "nothing was sent to the device" '! grep -q "sending" "$T/out"'
+
+echo "--delete keeps no copy"
+fresh
+video "$T/src/Show - S01E09 - Nine.mkv" 320x240
+up --source "$T/src" --target "$T/tgt" --delete "${dev[@]}"
+check "published, source gone, no archive" '[ -s "$T/tgt/Show - S01E09 - Nine.mkv" ] && [ ! -e "$T/src/Show - S01E09 - Nine.mkv" ] && [ -z "$(find "$T/state/originals" -type f 2>/dev/null)" ]'
+
+echo "startup sweep: stale temps, orphaned staging, expired originals"
+fresh
+mkdir -p "$T/state/run/stub" "$T/state/stage/stub" "$T/state/originals/old"
+: > "$T/tgt/.Gone - S01E01.mkv.part"
+printf '%s\n' "$T/tgt/.Gone - S01E01.mkv.part" > "$T/state/run/stub/temps"
+: > "$T/state/stage/stub/Orphan.mkv"
+: > "$T/state/originals/old/Expired.mkv"; touch -d '40 days ago' "$T/state/originals/old/Expired.mkv"
+: > "$T/state/originals/old/Recent.mkv"
+up --source "$T/src" --target "$T/tgt" "${dev[@]}"
+check "recorded temp removed" '[ ! -e "$T/tgt/.Gone - S01E01.mkv.part" ]'
+check "orphaned staging removed" '[ ! -e "$T/state/stage/stub/Orphan.mkv" ]'
+check "expired original pruned" '[ ! -e "$T/state/originals/old/Expired.mkv" ]'
+check "recent original kept" '[ -e "$T/state/originals/old/Recent.mkv" ]'
+
+echo "ledger import skips dotfiles and is idempotent"
+fresh
+m=$'10\t2026-08-23\tSeason 1/A - S01E01.avi\n20\t2026-08-23\t.A - S01E02.mkv.part\n30\t2026-08-23\tSeason 1/A - S01E03.avi'
+up ledger import t - <<<"$m"; up ledger import t - <<<"$m"
+check "two entries, once each" '[ "$(wc -l < "$T/state/done.tsv")" = 2 ]'
+up ledger forget "A - S01E01"
+check "forget removes exactly one" '[ "$(wc -l < "$T/state/done.tsv")" = 1 ] && grep -q "S01E03" "$T/state/done.tsv"'
+
+echo
+if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

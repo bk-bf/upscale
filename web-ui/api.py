@@ -352,9 +352,6 @@ def build_start_argv(body: dict) -> tuple[list, str]:
         if not allowed(Path(arch)):
             return [], f"not reachable: {arch}"
         argv += ["--archive", arch]
-    else:
-        return [], ("choose an archive directory or delete: "
-                    "a finished file has to stop being a source")
     for k, flag in (("size", "--size"), ("workers", "--workers"),
                     ("scratch", "--scratch"), ("model", "--model")):
         v = str(body.get(k) or "").strip()

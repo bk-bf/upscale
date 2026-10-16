@@ -12,8 +12,8 @@
 # The previous version kept sources and results in one tree and spent most of
 # itself undoing that. It needed SRC_EXT to guess which files were sources; an
 # archive lookup to tell a delivered master from its own source; ranges,
-# parities and absolute episode numbers to select a subset; .upscaleignore to
-# re-exclude what those wrongly included; and a picture-content identity check
+# parities and absolute episode numbers to select a subset; a per-folder ignore
+# file to re-exclude what those wrongly included; and a picture-content identity check
 # because the transfer renamed every file to src.avi, so a returned result could
 # not be matched back by name. Each of those grew its own failures - re-upscaling
 # its own output, archiving a master as an "original", rejecting correct results
@@ -33,6 +33,12 @@ set -euo pipefail
 
 STATE_DIR=${UPSCALE_STATE:-$HOME/.upscale}
 RUN="$STATE_DIR/run"
+STAGE="$STATE_DIR/stage"
+ORIGINALS="$STATE_DIR/originals"
+LEDGER="$STATE_DIR/done.tsv"
+IGNORE_DIR="$STATE_DIR/ignore.d"
+KEEP_DAYS=${UPSCALE_KEEP_DAYS:-30}
+STALE_STAGE_DAYS=7
 WORKER=${WORKER:-.local/libexec/upscale-worker}   # path on the DEVICE, from $HOME
 
 
@@ -41,6 +47,8 @@ die(){ printf 'upscale: %s\n' "$*" >&2; exit 1; }
 
 usage(){ cat >&2 <<'EOF'
 usage: upscale [common options] --device NAME=SPEC [options] [--device ...]
+       upscale ledger import ORIGIN [MANIFEST|-]   record episodes as done
+       upscale ledger list | forget STEM
 
   A device OWNS a source directory. Options written after a --device belong to
   that device; options written before the first one are defaults for all of
@@ -55,8 +63,11 @@ usage: upscale [common options] --device NAME=SPEC [options] [--device ...]
   --source DIR   the files this device works through. Any extension.
   --target DIR   results are written here under the same filename.
   --archive DIR  move each source here once its result is written, or
-  --delete       delete it. One of the two is required, so a finished file
-                 stops being a source.
+  --delete       delete it. With neither, originals are kept under
+                 ~/.upscale/originals and pruned after --keep-days.
+  --keep-days N  how long originals kept in ~/.upscale/originals live (30).
+  --max-height N a source taller than this is a master or native HD, never
+                 a source (720).
   --size N       scale factor (default 2).
   --workers N    upscaler processes on that device.
   --scratch DIR  working directory ON the device (~40 GB per file).
@@ -64,7 +75,8 @@ usage: upscale [common options] --device NAME=SPEC [options] [--device ...]
 
   Which device does an episode? The one whose source directory holds it.
   Reassigning is moving the file to the other directory; there is nothing else
-  to set. A .upscaleignore in a source directory excludes files by glob.
+  to set. Globs in ~/.upscale/ignore.d/* exclude files by name. Episodes in
+  ~/.upscale/done.tsv are never sources.
 EOF
 exit 2; }
 
@@ -75,12 +87,43 @@ dev_name(){ case "$1" in [A-Za-z0-9_.-]*=*) printf '%s' "${1%%=*}" ;; *) printf 
 dev_spec(){ case "$1" in [A-Za-z0-9_.-]*=*) printf '%s' "${1#*=}" ;; *) printf '%s' "$1" ;; esac; }
 key(){ printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'; }
 
+stem(){ printf '%s' "${1%.*}"; }
+
+ledger_size(){ [ -f "$LEDGER" ] && S=$1 awk -F'\t' '$1==ENVIRON["S"]{print $2; exit}' "$LEDGER"; }
+ledger_has(){ [ -f "$LEDGER" ] && S=$1 awk -F'\t' '$1==ENVIRON["S"]{f=1; exit} END{exit !f}' "$LEDGER"; }
+ledger_add(){ mkdir -p "$STATE_DIR"; printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$(date +%F)" "$3" >> "$LEDGER"; }
+
+cmd_ledger(){
+  local sub=${1:-} origin f b sz new=0 total=0
+  case "$sub" in
+    import)
+      origin=${2:?usage: upscale ledger import ORIGIN [MANIFEST|-]}; shift 2
+      [ $# -gt 0 ] || set -- -
+      while IFS=$'\t' read -r sz _ f; do
+        b=${f##*/}
+        case "$b" in ''|.*) continue ;; esac
+        total=$((total+1))
+        ledger_has "$(stem "$b")" && continue
+        ledger_add "$(stem "$b")" "$sz" "$origin"; new=$((new+1))
+      done < <(cat -- "$@")
+      say "ledger: $new new of $total listed ($origin)" ;;
+    list) [ -f "$LEDGER" ] && cat "$LEDGER" || true ;;
+    forget)
+      f=${2:?usage: upscale ledger forget STEM}
+      [ -f "$LEDGER" ] || return 0
+      S=$f awk -F'\t' '$1!=ENVIRON["S"]' "$LEDGER" > "$LEDGER.tmp" && mv -f "$LEDGER.tmp" "$LEDGER"
+      say "ledger: forgot $f" ;;
+    *) die "ledger: import | list | forget" ;;
+  esac
+}
+case "${1:-}" in ledger) shift; cmd_ledger "$@"; exit $? ;; esac
+
 # Defaults live until the first --device; after that, an option belongs to the
 # device it follows. This is the only place the two are distinguished.
 d_source='' d_target='' d_archive='' d_delete=0
-d_workers='' d_scratch='' d_model='' d_size=2
+d_workers='' d_scratch='' d_model='' d_size=2 d_maxh=720
 n=0
-names=() specs=() srcs=() tgts=() arcs=() dels=() wkss=() scrs=() mdls=() szs=()
+names=() specs=() srcs=() tgts=() arcs=() dels=() wkss=() scrs=() mdls=() szs=() mhs=()
 
 set_opt(){        # $1 = array name, $2 = default var name, $3 = value
   if [ "$n" -eq 0 ]; then printf -v "$2" '%s' "$3"
@@ -94,7 +137,7 @@ while [ $# -gt 0 ]; do
       names+=("$(dev_name "${2:?}")"); specs+=("$(dev_spec "${2:?}")")
       srcs+=("$d_source"); tgts+=("$d_target"); arcs+=("$d_archive")
       dels+=("$d_delete"); wkss+=("$d_workers"); scrs+=("$d_scratch")
-      mdls+=("$d_model"); szs+=("$d_size")
+      mdls+=("$d_model"); szs+=("$d_size"); mhs+=("$d_maxh")
       shift 2 ;;
     --source)  set_opt srcs d_source  "${2:?}"; shift 2 ;;
     --target)  set_opt tgts d_target  "${2:?}"; shift 2 ;;
@@ -104,12 +147,17 @@ while [ $# -gt 0 ]; do
     --scratch) set_opt scrs d_scratch "${2:?}"; shift 2 ;;
     --model)   set_opt mdls d_model   "${2:?}"; shift 2 ;;
     --size)    set_opt szs  d_size    "${2:?}"; shift 2 ;;
+    --max-height) set_opt mhs d_maxh  "${2:?}"; shift 2 ;;
+    --keep-days)  KEEP_DAYS=${2:?}; shift 2 ;;
     -h|--help) usage ;;
     *) die "unknown option: $1  (--help)" ;;
   esac
 done
 
 [ "$n" -gt 0 ] || usage
+case "$KEEP_DAYS" in ''|*[!0-9]*|0) die "--keep-days wants a positive number of days" ;; esac
+
+canon(){ readlink -f -- "$1"; }
 
 for i in $(seq 0 $((n-1))); do
   nm=${names[$i]}
@@ -117,13 +165,20 @@ for i in $(seq 0 $((n-1))); do
   [ -n "${tgts[$i]}" ] || die "$nm has no --target"
   [ -d "${srcs[$i]}" ] || die "$nm: no such source directory: ${srcs[$i]}"
   [ "${dels[$i]}" = 1 ] && [ -n "${arcs[$i]}" ] && die "$nm: --archive and --delete are exclusive"
-  [ "${dels[$i]}" = 0 ] && [ -z "${arcs[$i]}" ] && \
-    die "$nm: needs --archive DIR or --delete, so a finished file stops being a source"
+  [ -e "${srcs[$i]}/.upscaleignore" ] && \
+    die "$nm: ${srcs[$i]}/.upscaleignore is no longer read - move its globs to $IGNORE_DIR/<show>"
+  if [ "${dels[$i]}" = 0 ] && [ -z "${arcs[$i]}" ]; then
+    arcs[$i]="$ORIGINALS/$(key "$(canon "${srcs[$i]}")")"
+  fi
   mkdir -p "${tgts[$i]}" || die "$nm: cannot create target: ${tgts[$i]}"
   [ -n "${arcs[$i]}" ] && { mkdir -p "${arcs[$i]}" || die "$nm: cannot create archive: ${arcs[$i]}"; }
-  # TWO DEVICES MAY NOT SHARE A SOURCE. That is what makes assignment a fact
-  # rather than a race: the directory a file sits in names the machine that
-  # will do it, and nothing has to claim anything.
+  [ "$(canon "${srcs[$i]}")" = "$(canon "${tgts[$i]}")" ] && \
+    die "$nm: --source and --target are the same directory"
+  if [ -n "${arcs[$i]}" ]; then
+    [ "$(canon "${arcs[$i]}")" = "$(canon "${srcs[$i]}")" ] && die "$nm: --archive is the source directory"
+    [ "$(canon "${arcs[$i]}")" = "$(canon "${tgts[$i]}")" ] && die "$nm: --archive is the target directory"
+  fi
+  case "${mhs[$i]}" in ''|*[!0-9]*) die "$nm: --max-height wants a number" ;; esac
   for j in $(seq 0 $((i-1))); do
     [ "$(readlink -f "${srcs[$i]}")" = "$(readlink -f "${srcs[$j]}")" ] && \
       die "${names[$j]} and $nm share a source directory - give each its own"
@@ -153,37 +208,59 @@ for i in $(seq 0 $((n-1))); do
 done
 
 # ---------------------------------------------------------------- sources ---
-ignored(){        # $1 = filename, $2 = source dir
-  local f=$1 dir=$2 pat
-  [ -f "$dir/.upscaleignore" ] || return 1
-  while IFS= read -r pat || [ -n "$pat" ]; do
-    case "$pat" in ''|'#'*) continue ;; esac
-    # shellcheck disable=SC2254
-    case "$f" in $pat) return 0 ;; esac
-  done < "$dir/.upscaleignore"
+ignored(){        # $1 = filename
+  local f=$1 list pat
+  for list in "$IGNORE_DIR"/*; do
+    [ -f "$list" ] || continue
+    while IFS= read -r pat || [ -n "$pat" ]; do
+      case "$pat" in ''|'#'*) continue ;; esac
+      # shellcheck disable=SC2254
+      case "$f" in $pat) return 0 ;; esac
+    done < "$list"
+  done
   return 1
 }
 
-# No extension test. What makes a file a source is where it is.
-sources(){        # $1 = source dir
-  local p b
-  for p in "$1"/*; do
+height(){ ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$1" 2>/dev/null | head -1; }
+
+verdict(){        # $1 = lane index, $2 = filename; prints "ready" or why not
+  local i=$1 f=$2 p="${srcs[$1]}/$2" s h
+  s=$(stem "$f")
+  if ignored "$f"; then echo ignored; return; fi
+  if ledger_has "$s"; then
+    if [ -e "${tgts[$i]}/$f" ] && [ "$(ledger_size "$s")" = "$(stat -c%s "$p")" ]; then echo leftover
+    else echo done; fi
+    return
+  fi
+  if [ -e "${tgts[$i]}/$f" ]; then echo exists; return; fi
+  h=$(height "$p") || h=''
+  case "$h" in ''|*[!0-9]*) echo unreadable; return ;; esac
+  if [ "$h" -gt "${mhs[$i]}" ]; then echo "tall $h"; return; fi
+  echo ready
+}
+
+scan(){           # $1 = lane index; prints sources that are ready, one per line
+  local i=$1 st b v p
+  st="$RUN/$(key "${names[$i]}")"; mkdir -p "$st"
+  : > "$st/skipped.tmp"
+  for p in "${srcs[$i]}"/*; do
     [ -f "$p" ] || continue
     b=${p##*/}
-    case "$b" in .*) continue ;; esac
-    ignored "$b" "$1" || printf '%s\n' "$b"
+    if grep -qxF -- "$b" "$st/failed" 2>/dev/null; then v=failed; else v=$(verdict "$i" "$b"); fi
+    case "$v" in
+      ready) printf '%s\n' "$b" ;;
+      leftover) retire_source "$i" "$b" || printf '%s\t%s\n' "$b" "leftover" >> "$st/skipped.tmp" ;;
+      *) printf '%s\t%s\n' "$b" "$v" >> "$st/skipped.tmp" ;;
+    esac
   done
+  mv -f "$st/skipped.tmp" "$st/skipped"
 }
 
-# No claiming. A device owns its source directory, so the only file two
-# devices could both pick is one that is in two directories at once, which it
-# cannot be. Reassigning an episode is moving it; there is nothing to release.
-next_source(){    # $1 = source dir, $2 = target dir
+next_source(){    # $1 = lane index
   local b
-  while IFS= read -r b; do
-    [ -e "$2/$b" ] || { printf '%s\n' "$b"; return 0; }
-  done < <(sources "$1" | sort)
-  return 1
+  b=$(scan "$1" | sort | sed -n 1p) || true
+  [ -n "$b" ] || return 1
+  printf '%s\n' "$b"
 }
 
 # --------------------------------------------------------------- transfer ---
@@ -213,32 +290,83 @@ frames(){ ffprobe -v error -select_streams v:0 -count_packets \
             -show_entries stream=nb_read_packets -of csv=p=0 "$1" 2>/dev/null; }
 
 # ------------------------------------------------------------------- work ---
+temps_of(){ printf '%s/%s/temps' "$RUN" "$(key "${names[$1]}")"; }
+
+claim_temp(){     # $1 = lane index, $2 = path this process is about to create
+  mkdir -p "$(dirname "$(temps_of "$1")")"; printf '%s\n' "$2" >> "$(temps_of "$1")"
+}
+
+release_temp(){   # $1 = lane index
+  : > "$(temps_of "$1")" 2>/dev/null || true
+}
+
+sweep_temps(){    # $1 = lane index
+  local f p
+  f=$(temps_of "$1")
+  [ -f "$f" ] || return 0
+  while IFS= read -r p; do
+    case "${p##*/}" in .*.part) rm -f -- "$p" ;; esac
+  done < "$f"
+  : > "$f"
+}
+
+archive_source(){ # $1 = lane index, $2 = filename; the source stays where it is
+  local i=$1 name=$2 src="${srcs[$1]}/$2" arc="${arcs[$1]}" sz have
+  [ "${dels[$i]}" = 1 ] && return 0
+  mkdir -p -- "$arc" || return 1
+  sz=$(stat -c%s "$src")
+  have=$(stat -c%s "$arc/$name" 2>/dev/null) || have=''
+  [ "$have" = "$sz" ] && return 0
+  [ -z "$have" ] || { say "[${names[$i]}] $name: the archive already holds a different $name"; return 1; }
+  claim_temp "$i" "$arc/.$name.part"
+  if cp -f -- "$src" "$arc/.$name.part" && [ "$(stat -c%s "$arc/.$name.part")" = "$sz" ]; then
+    mv -f -- "$arc/.$name.part" "$arc/$name"
+  else
+    rm -f -- "$arc/.$name.part"; release_temp "$i"; return 1
+  fi
+  release_temp "$i"
+}
+
+retire_source(){  # $1 = lane index, $2 = filename; archive it, then it stops being a source
+  archive_source "$1" "$2" || return 1
+  rm -f -- "${srcs[$1]}/$2"
+  say "[${names[$1]}] $2: source $([ "${dels[$1]}" = 1 ] && echo deleted || echo archived)"
+}
+
+publish(){        # $1 = lane index, $2 = filename; staged result -> target, whole or not at all
+  local i=$1 name=$2 f="$STAGE/$(key "${names[$1]}")/$2" tgt="${tgts[$1]}" tmp sz
+  tmp="$tgt/.$name.part"
+  sz=$(stat -c%s "$f")
+  [ "${srcs[$i]}/$name" -ef "$tgt/$name" ] && { say "[${names[$i]}] $name: source and target are one file"; return 1; }
+  if [ "$(stat -c%d "$f")" = "$(stat -c%d "$tgt")" ]; then
+    mv -n -- "$f" "$tgt/$name"
+    [ ! -e "$f" ] || return 1
+  else
+    claim_temp "$i" "$tmp"
+    if ! cp -f -- "$f" "$tmp" || [ "$(stat -c%s "$tmp")" != "$sz" ]; then
+      rm -f -- "$tmp"; release_temp "$i"; return 1
+    fi
+    mv -n -- "$tmp" "$tgt/$name"
+    if [ -e "$tmp" ]; then rm -f -- "$tmp"; release_temp "$i"; return 1; fi
+    release_temp "$i"
+  fi
+  [ "$(stat -c%s "$tgt/$name")" = "$sz" ]
+}
+
 run_one(){        # $1 lane index, $2 filename
-  local i=$1 name=$2 dev nm src tgt arc del wk scr mdl siz st rwork out want got
+  local i=$1 name=$2 dev nm src tgt wk scr mdl siz st rwork stage out want got
   nm=${names[$i]}; dev=${specs[$i]}
-  src=${srcs[$i]}; tgt=${tgts[$i]}; arc=${arcs[$i]}; del=${dels[$i]}
+  src=${srcs[$i]}; tgt=${tgts[$i]}
   wk=${wkss[$i]}; scr=${scrs[$i]}; mdl=${mdls[$i]}; siz=${szs[$i]}
   st="$RUN/$(key "$nm")"; mkdir -p "$st"
+  stage="$STAGE/$(key "$nm")"; mkdir -p "$stage"
   rwork=$(rsh "$dev" 'printf %s "${UPSCALE_WORK:-$HOME/upscale-work}"' | tr -d '\r') || rwork=
   [ -n "$rwork" ] || { say "[$nm] unreachable"; return 1; }
   printf '%s' "$name" > "$st/file"
   phase(){ printf '%s' "$1" > "$st/phase"; : > "$st/xfer"; }
 
-  # The name travels with the file. That is the whole reason this program does
-  # not need to recognise a result from its pixels: nothing ever renamed it, so
-  # what comes back from out-<name> is <name>.
   rsh "$dev" "mkdir -p $(printf %q "$rwork")" >/dev/null || return 1
 
-  # ONE FILE PER DEVICE. The worker is started detached, so it outlives the ssh
-  # that launched it and outlives this program: a driver killed mid-episode
-  # leaves it running. Starting anything here while that is true puts two
-  # workers on one GPU - which does not fail, it just halves the rate with
-  # nothing reporting a fault. It happened: 16 upscaler processes where there
-  # should have been 8.
-  #
-  # So wait for the device to be free, whatever it is working on. Its work is
-  # not lost: the chunks are on its disk and whoever claims that file next
-  # resumes from them.
   if rsh "$dev" "pgrep -f '[u]pscale-worker process' >/dev/null 2>&1"; then
     phase waiting
     say "[$nm] device is busy with work from an earlier run - waiting for it"
@@ -247,6 +375,7 @@ run_one(){        # $1 lane index, $2 filename
   fi
 
   if ! rsh "$dev" "test -s $(printf %q "$rwork/out-$name")" 2>/dev/null; then
+    rsh "$dev" "f=$(printf %q "$rwork/log"); [ \$(stat -c%s \$f 2>/dev/null || echo 0) -gt 5000000 ] && { tail -c 1000000 \$f > \$f.tmp; mv -f \$f.tmp \$f; }; true" >/dev/null 2>&1 || true
     phase sending; say "[$nm] $name: sending"
     push "$dev" "$src/$name" "$rwork/$name" "$st" || { say "[$nm] $name: send failed"; return 1; }
     phase upscaling; say "[$nm] $name: upscaling"
@@ -262,54 +391,86 @@ run_one(){        # $1 lane index, $2 filename
   fi
 
   phase retrieving; say "[$nm] $name: retrieving"
-  out="$tgt/.$name.part"
+  out="$stage/$name"
   pull "$dev" "$rwork/out-$name" "$out" "$st" || { say "[$nm] $name: retrieve failed"; return 1; }
 
-  # The only check worth making. A truncated transfer is what actually goes
-  # wrong, and frame count catches it exactly. WHICH episode this is was never
-  # in question.
   want=$(frames "$src/$name"); got=$(frames "$out")
   if [ -z "$got" ] || [ "$want" != "$got" ]; then
-    say "[$nm] $name: $got frames, source has $want - left as .part, not published"
+    say "[$nm] $name: $got frames, source has $want - left in staging, not published"
     return 1
   fi
 
-  mv -f "$out" "$tgt/$name"
+  phase publishing
+  archive_source "$i" "$name" || { say "[$nm] $name: could not archive the source - not published"; return 1; }
+  publish "$i" "$name" || { say "[$nm] $name: publish failed - source kept, result left in staging"; return 1; }
+  ledger_add "$(stem "$name")" "$(stat -c%s "$src/$name")" run
+  rm -f -- "$src/$name"
+  rm -f -- "$out"
   rsh "$dev" "rm -f $(printf %q "$rwork/$name") $(printf %q "$rwork/out-$name")" >/dev/null 2>&1 || true
-  if [ "$del" = 1 ]; then rm -f "$src/$name"; say "[$nm] $name: done, source deleted"
-  else mv -f "$src/$name" "$arc/$name"; say "[$nm] $name: done, source archived"; fi
+  say "[$nm] $name: done, source $([ "${dels[$i]}" = 1 ] && echo deleted || echo archived)"
   rm -f "$st/file" "$st/phase" "$st/xfer"
 }
 
-# "What is left" is read from the source directory every time, so files added
-# while this runs are simply picked up.
 device_loop(){    # $1 = lane index
   local i=$1 nm=${names[$1]} name
   while [ ! -f "$STOP" ]; do
-    name=$(next_source "${srcs[$i]}" "${tgts[$i]}") || { say "[$nm] nothing left"; return 0; }
-    run_one "$i" "$name" || say "[$nm] $name: left in place for a later run"
+    name=$(next_source "$i") || { say "[$nm] nothing left"; return 0; }
+    run_one "$i" "$name" || {
+      printf '%s\n' "$name" >> "$RUN/$(key "$nm")/failed"
+      say "[$nm] $name: failed, left in place for a later run"
+    }
   done
   say "[$nm] stopped"
 }
 
+sweep(){
+  local i d f
+  for i in $(seq 0 $((n-1))); do
+    sweep_temps "$i"
+    d="$STAGE/$(key "${names[$i]}")"
+    [ -d "$d" ] || continue
+    for f in "$d"/*; do
+      [ -f "$f" ] || continue
+      [ -f "${srcs[$i]}/${f##*/}" ] || rm -f -- "$f"
+    done
+  done
+  [ -d "$STAGE" ] && find "$STAGE" -type f -mtime +"$STALE_STAGE_DAYS" -delete 2>/dev/null
+  [ -d "$STAGE" ] && find "$STAGE" -mindepth 1 -type d -empty -delete 2>/dev/null
+  if [ -d "$ORIGINALS" ]; then
+    find "$ORIGINALS" -type f -mtime +"$KEEP_DAYS" -delete 2>/dev/null
+    find "$ORIGINALS" -mindepth 1 -type d -empty -delete 2>/dev/null
+  fi
+  return 0
+}
+
 # A snapshot for whatever wants to watch: the web UI reads this rather than
 # being told, so there is no second place that decides what is running.
+jesc(){ sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+
+skipped_json(){   # $1 = lane index
+  local f="$RUN/$(key "${names[$1]}")/skipped" file why first=1
+  printf '['
+  if [ -f "$f" ]; then
+    while IFS=$'\t' read -r file why; do
+      [ "$first" = 1 ] || printf ','; first=0
+      printf '{"file":"%s","why":"%s"}' "$(printf '%s' "$file" | jesc)" "$(printf '%s' "$why" | jesc)"
+    done < "$f"
+  fi
+  printf ']'
+}
+
 snapshot(){
   local i f ph nm sp xf first=1
   { printf '{"devices":['
     for i in $(seq 0 $((n-1))); do
       nm=${names[$i]}; sp=${specs[$i]}
       f=$(cat "$RUN/$(key "$nm")/file" 2>/dev/null || true)
-      # The DRIVER's phase, not the worker's. The worker only knows the GPU
-      # part; sending and retrieving are this program's doing, and a worker
-      # asked mid-push still reports whatever it last did.
       ph=$(cat "$RUN/$(key "$nm")/phase" 2>/dev/null || true)
-      # last non-empty progress sample: "  123,456,789  45%  1.85MB/s  0:02:13"
       xf=$(grep -a '%' "$RUN/$(key "$nm")/xfer" 2>/dev/null | tail -1 | tr -s ' ' || true)
       [ "$first" = 1 ] || printf ','; first=0
-      printf '{"device":"%s","ssh":"%s","source":"%s","target":"%s","file":"%s","phase":"%s","xfer":"%s"}' \
+      printf '{"device":"%s","ssh":"%s","source":"%s","target":"%s","file":"%s","phase":"%s","xfer":"%s","skipped":%s}' \
              "$nm" "$sp" "${srcs[$i]}" "${tgts[$i]}" "$f" "$ph" \
-             "$(printf '%s' "$xf" | tr -d '"')"
+             "$(printf '%s' "$xf" | tr -d '"')" "$(skipped_json "$i")"
     done
     printf '],"ts":%s}' "$(date +%s)"
   } > "$RUN/state.json.tmp" && mv -f "$RUN/state.json.tmp" "$RUN/state.json"
@@ -322,8 +483,9 @@ trap 'touch "$STOP"; say "stopping after the current file"' INT TERM
 # the page report a run that ended - the same shape of bug as an abandoned
 # .part being read as a delivery in flight.
 cleanup(){
-  local d
+  local d i
   rm -f "$RUN/state.json"
+  for i in $(seq 0 $((n-1))); do sweep_temps "$i"; done
   for d in "$RUN"/lock-*; do
     [ -d "$d" ] && [ "$(cat "$d/pid" 2>/dev/null)" = "$$" ] && rm -rf "$d"
   done
@@ -334,8 +496,13 @@ cleanup(){
 }
 trap cleanup EXIT
 
+sweep
+
 for i in $(seq 0 $((n-1))); do
-  say "[${names[$i]}] $(sources "${srcs[$i]}" | wc -l) file(s)  ${srcs[$i]} -> ${tgts[$i]}  x${szs[$i]}"
+  mkdir -p "$RUN/$(key "${names[$i]}")"; : > "$RUN/$(key "${names[$i]}")/failed"
+  ready=$(scan "$i" | wc -l)
+  skips=$(wc -l < "$RUN/$(key "${names[$i]}")/skipped")
+  say "[${names[$i]}] $ready file(s), $skips skipped  ${srcs[$i]} -> ${tgts[$i]}  x${szs[$i]}"
 done
 
 watcher &

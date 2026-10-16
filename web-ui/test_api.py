@@ -163,10 +163,11 @@ class Start(Sandbox):
         self.assertIn("--delete", d["command"])
         self.assertNotIn("--archive", d["command"])
 
-    def test_neither_archive_nor_delete_is_refused(self):
+    def test_neither_archive_nor_delete_leaves_originals_to_upscale(self):
         code, d = self.call("POST", "/api/start", self.body(archive="", dry_run=True))
-        self.assertEqual(code, 400)
-        self.assertIn("stop being a source", d["error"])
+        self.assertEqual(code, 200)
+        self.assertNotIn("--archive", d["command"])
+        self.assertNotIn("--delete", d["command"])
 
     def test_a_path_outside_the_roots_is_refused(self):
         code, d = self.call("POST", "/api/start", self.body(target="/etc", dry_run=True))
