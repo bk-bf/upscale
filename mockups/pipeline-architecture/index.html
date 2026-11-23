@@ -1,0 +1,275 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1"><style>:root{color-scheme:light}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#faf9f5;color:#141413}img{max-width:100%}</style></head><body>
+<title>Upscale Pipeline Architecture</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Serif:wght@0,400;0,500&display=swap">
+
+<style>
+  :root {
+    --paper:     #f7f8fa;
+    --surface:   #ffffff;
+    --ink:       #14171c;
+    --ink-soft:  #4a525e;
+    --ink-faint: #78828f;
+    --rule:      #dde1e7;
+    --accent:    #2f7f7c;
+    --code-bg:   #eef1f4;
+    --measure:   66ch;
+    --sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+    --serif: "IBM Plex Serif", Georgia, serif;
+    --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --paper: #14171c; --surface: #191d23; --ink: #e6e9ee; --ink-soft: #a8b1bd;
+      --ink-faint: #7b8592; --rule: #2a3038; --accent: #5fb8b4; --code-bg: #10141a;
+    }
+  }
+  :root[data-theme="dark"] {
+    --paper: #14171c; --surface: #191d23; --ink: #e6e9ee; --ink-soft: #a8b1bd;
+    --ink-faint: #7b8592; --rule: #2a3038; --accent: #5fb8b4; --code-bg: #10141a;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font-family: var(--serif); font-size: 17px; line-height: 1.62;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap {
+    max-width: var(--measure); margin: 0 auto; padding: 3.5rem 1.5rem 5rem;
+    display: flex; flex-direction: column; gap: 2.4rem;
+  }
+  header { display: flex; flex-direction: column; gap: .8rem; }
+  .eyebrow {
+    font-family: var(--sans); font-size: .72rem; font-weight: 600;
+    letter-spacing: .13em; text-transform: uppercase; color: var(--accent);
+  }
+  h1 {
+    font-family: var(--sans); font-weight: 600; margin: 0;
+    font-size: clamp(1.9rem, 5vw, 2.6rem); line-height: 1.15;
+    letter-spacing: -.02em; text-wrap: balance;
+  }
+  h2 {
+    font-family: var(--sans); font-weight: 600; font-size: 1.25rem;
+    letter-spacing: -.01em; margin: 0 0 .8rem; padding-bottom: .45rem;
+    border-bottom: 1px solid var(--rule); text-wrap: balance;
+  }
+  section { display: flex; flex-direction: column; }
+  p { margin: 0 0 .9rem; }
+  p:last-child { margin-bottom: 0; }
+  code {
+    font-family: var(--mono); font-size: .87em; background: var(--code-bg);
+    padding: .1em .35em; border-radius: 3px;
+  }
+  pre {
+    font-family: var(--mono); font-size: .82rem; line-height: 1.55;
+    background: var(--code-bg); border: 1px solid var(--rule); border-radius: 6px;
+    padding: 1rem 1.1rem; margin: 0 0 .9rem; overflow-x: auto;
+  }
+  pre code { background: none; padding: 0; font-size: inherit; }
+  .scroll { overflow-x: auto; margin: 0 0 .9rem; }
+  table {
+    width: 100%; border-collapse: collapse; font-family: var(--sans);
+    font-size: .87rem; min-width: 30rem;
+  }
+  th {
+    text-align: left; font-weight: 600; font-size: .7rem; letter-spacing: .09em;
+    text-transform: uppercase; color: var(--ink-faint);
+    padding: 0 .7rem .45rem; border-bottom: 1px solid var(--rule);
+  }
+  td {
+    padding: .55rem .7rem; border-bottom: 1px solid var(--rule);
+    vertical-align: top; line-height: 1.45;
+  }
+  td:first-child, th:first-child { padding-left: 0; }
+  td:last-child, th:last-child { padding-right: 0; }
+  td.k { font-family: var(--mono); font-size: .8rem; white-space: nowrap; }
+  ul { margin: 0; padding-left: 1.15rem; display: flex; flex-direction: column; gap: .5rem; }
+  li::marker { color: var(--ink-faint); }
+  .note {
+    background: var(--surface); border: 1px solid var(--rule);
+    border-left: 3px solid var(--accent); border-radius: 5px;
+    padding: .9rem 1.1rem; font-family: var(--sans); font-size: .95rem;
+    line-height: 1.5;
+  }
+  footer {
+    border-top: 1px solid var(--rule); padding-top: 1.1rem;
+    font-family: var(--sans); font-size: .8rem; color: var(--ink-faint);
+  }
+  @media (max-width: 620px) {
+    body { font-size: 16px; }
+    .wrap { padding: 2.4rem 1.1rem 3.5rem; gap: 2rem; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow">Architecture</div>
+    <h1>Upscale Pipeline Architecture</h1>
+    <p style="font-size:1.1rem;color:var(--ink-soft);margin:0;max-width:56ch">
+      A media library sits on one machine and stays there. The GPUs that upscale
+      it are rented by the hour, change from week to week, and are gone
+      afterwards. This moves files between the two.
+    </p>
+  </header>
+
+  <section>
+    <h2>The shape of the problem</h2>
+    <p>
+      Episodes live on a server. Upscaling them needs a GPU, and the GPUs are
+      rented: a different box each time, reachable only over ssh, with no route
+      back into the network and nothing worth keeping on it. A rented box may
+      disappear mid-episode.
+    </p>
+    <p>
+      So the server owns everything that matters — the files, the decisions, the
+      record of what is done — and a device is treated as borrowed compute with a
+      scratch disk. Nothing on a device is ever the only copy of anything.
+    </p>
+  </section>
+
+  <section>
+    <h2>The command</h2>
+    <pre><code>upscale --target /srv/done --archive /srv/originals --size 2 \
+        --device "rental=-p 31174 root@87.192.102.26" --source /srv/lane-a \
+        --device desktop --source /srv/lane-b --scratch /fast/scratch</code></pre>
+    <p>
+      Options after a <code>--device</code> belong to that device. Options before
+      the first one are defaults for all of them.
+    </p>
+  </section>
+
+  <section>
+    <h2>Directories decide everything</h2>
+    <p>
+      Each device works through one source directory. A file in that directory is
+      work for that device; when it is finished the result is written to the
+      target directory and the original moves to the archive.
+    </p>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Question</th><th>Answer</th></tr></thead>
+        <tbody>
+          <tr><td>Is this file work?</td><td>It is in a source directory.</td></tr>
+          <tr><td>Is it finished?</td><td>It is in the target directory.</td></tr>
+          <tr><td>Which device does it?</td><td>The one that owns the directory it is in.</td></tr>
+          <tr><td>How do I move it to the other device?</td><td>Move the file to that device's directory.</td></tr>
+          <tr><td>How do I skip it?</td><td>Move it out.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Two devices may write to the same target. They may not share a source — that
+      is what makes the answers above facts rather than guesses, and it is checked
+      before a run starts.
+    </p>
+  </section>
+
+  <section>
+    <h2>What runs where</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Server</th><th>Rented GPU</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>Picks the next file, sends it, waits, fetches the result, checks
+                it, publishes it, archives the original.</td>
+            <td>Takes one file, upscales it, leaves the result on disk.</td>
+          </tr>
+          <tr>
+            <td>Holds the library and the record of what is done.</td>
+            <td>Holds nothing that is not a copy.</td>
+          </tr>
+          <tr>
+            <td>Initiates every transfer, in both directions.</td>
+            <td>Never connects back.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Upscaling one episode is tens of thousands of frames, so the device works in
+      chunks of 2000 and keeps finished chunks on its scratch disk. If it is
+      interrupted, the next attempt verifies what is already there and continues.
+    </p>
+  </section>
+
+  <section>
+    <h2>Rented boxes</h2>
+    <p>
+      A device is an ssh destination and a name — <code>desktop</code>, or
+      <code>-p 31174 root@1.2.3.4</code>. Nothing is installed permanently and no
+      state is kept, so replacing a box is replacing one argument.
+    </p>
+    <p>Before giving a new box work, check four things:</p>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Check</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td class="k">upscale-worker</td><td>the program that does the upscaling has to be on it</td></tr>
+          <tr><td class="k">mkvmerge</td><td>without it the result plays locally but shows a black screen in Jellyfin</td></tr>
+          <tr><td class="k">cpu.max</td><td>the real core allowance. <code>nproc</code> reports the host's cores, not the ones you rented</td></tr>
+          <tr><td class="k">free disk</td><td>one episode needs about 40 GB of working space</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="note">
+      Throughput follows cores, not the card. On two identical RTX 5060 Tis, a
+      5.76-core allowance gave 11.8 fps and a 23-core allowance gave 23. Rent on
+      cores.
+    </div>
+  </section>
+
+  <section>
+    <h2>Rules that keep it correct</h2>
+    <ul>
+      <li><strong>One device per source directory, one run per source directory.</strong>
+          Otherwise two machines take the same file.</li>
+      <li><strong>A device does one file at a time.</strong> The upscaler keeps
+          running after the ssh session that started it ends, so a new run waits
+          for the device to be free rather than starting a second job on the same
+          card.</li>
+      <li><strong>Files keep their names end to end.</strong> The result that
+          comes back is identifiable because it was never renamed.</li>
+      <li><strong>Check the returned frame count against the source.</strong>
+          An interrupted transfer is the realistic failure; a wrong file is not,
+          because of the rule above.</li>
+      <li><strong>Archive or delete the original once the result is written.</strong>
+          A finished file that stays in the source directory gets upscaled again.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Numbers worth knowing</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th></th><th>Value</th><th>Consequence</th></tr></thead>
+        <tbody>
+          <tr><td class="k">scratch</td><td>~40 GB per episode</td><td>use an NVMe disk; a slow SSD drops 20 fps to 13.5</td></tr>
+          <tr><td class="k">chunk</td><td>2000 frames</td><td>the most work an interruption can cost</td></tr>
+          <tr><td class="k">link</td><td>~2 MB/s</td><td>4–6 minutes each way per episode</td></tr>
+          <tr><td class="k">episode</td><td>~15 min at 38 fps</td><td>transfer is small next to compute</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>Watching it</h2>
+    <p>
+      The run writes what it is doing to a file; the web page reads that file,
+      lists the source and target directories, and asks each device for its
+      progress. It shows the same numbers the device reports — it does not
+      calculate its own.
+    </p>
+  </section>
+
+  <footer>
+    Two programs: one on the server that moves files, one on each GPU that
+    upscales a file. Roughly 750 lines of shell, plus a page to watch it.
+  </footer>
+
+</div>
+
+</body></html>
