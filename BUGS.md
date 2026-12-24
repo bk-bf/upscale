@@ -378,7 +378,7 @@ The video track receives nothing, so one frame is presented and video hits EOF
 while audio plays to the end. Picture frozen on frame 0, seeking moves nothing,
 sound perfect — in mpv, in Fladder and in Jellyfin's clients alike.
 
-series B never showed it. Its audio is small enough that the gap stays under
+Series B never showed it. Its audio is small enough that the gap stays under
 mpv's 150 MB queue; series C's FLAC at 1.45 Mbps crosses it inside the first
 minute of the episode. The same muxing code had been shipping both.
 

@@ -29,6 +29,6 @@
   "src_ext": {
     "_comment": "per-library source extension; anything unlisted uses the default",
     "default": "avi",
-    "series B": "mkv"
+    "Some Show": "mkv"
   }
 }

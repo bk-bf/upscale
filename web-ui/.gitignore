@@ -4,3 +4,4 @@ web/dist/
 web/.svelte-kit/
 __pycache__/
 *.log
+queue-state.json

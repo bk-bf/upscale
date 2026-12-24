@@ -9,7 +9,7 @@ This is the list for unwinding it.
 make the code smaller. If a change makes it bigger, the design is still wrong.
 
 Live context: two queues have been running against the current design all week;
-series B 1–19 is upscaling right now. Nothing here may break a running queue.
+Series B 1–19 is upscaling right now. Nothing here may break a running queue.
 
 ---
 
@@ -102,4 +102,4 @@ deleted outright: upscale-artwork, upscale-watch, upscale-guard,
       `~/.upscale/devices/` are dead; a run is now one command with --source
       and --target. Nothing is queued right now.
 - [ ] The 3 fenced episodes (S02E18, S02E35, S03E14) and S01E34 still carry
-      their notes in /mnt/media/tv/series-b/TASKS.md.
+      their notes in the library folder of series B.
