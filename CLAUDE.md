@@ -64,8 +64,9 @@ def api_device_remove(body, query):
 
 ## Changing the pipeline
 
-`upscale` and `libexec/upscale-worker` have no test harness, so a change is
-verified by running it: a source directory with one file, a real device,
+`./test-upscale` runs both scripts against stub devices in about a minute: the
+file handling of `upscale`, and the worker's final file. The GPU part has no test,
+so a change is also verified by running it: a source directory with one file, a real device,
 `--archive` to a scratch directory. Check the output plays in Jellyfin, not
 only in mpv. A truncated push, a device that dies mid-chunk and a filename with
 spaces in it do not show up any other way.

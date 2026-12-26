@@ -149,5 +149,37 @@ check "two entries, once each" '[ "$(wc -l < "$T/state/done.tsv")" = 2 ]'
 up ledger forget "A - S01E01"
 check "forget removes exactly one" '[ "$(wc -l < "$T/state/done.tsv")" = 1 ] && grep -q "S01E03" "$T/state/done.tsv"'
 
+echo "the worker's file carries every stream, in order, starting at zero"
+fresh
+W="$T/worker"; rm -rf "$W"; mkdir -p "$W/models"; : > "$W/models/stub.param"
+cat > "$W/upscaler" <<'STUB'
+#!/usr/bin/env bash
+while [ $# -gt 0 ]; do case "$1" in -i) in=$2; shift 2 ;; -o) out=$2; shift 2 ;; *) shift ;; esac; done
+find "$in" -name '*.png' -exec cp -t "$out" {} +
+STUB
+mkdir -p "$W/bin"
+for tool in ffmpeg mkvmerge; do
+  printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexec "%s" "$@"\n' "$tool" "$W/calls" "$(command -v "$tool")" > "$W/bin/$tool"
+done
+chmod +x "$W/upscaler" "$W/bin/"*
+name="Show - S01E10 - It's Ten.mkv"
+printf '1\n00:00:01,000 --> 00:00:03,000\nhello\n' > "$W/subs.srt"
+printf 'font' > "$W/font.ttf"
+ffmpeg -v error -f lavfi -i "testsrc=size=64x48:rate=10" -f lavfi -i "anoisesrc=sample_rate=48000" -i "$W/subs.srt" \
+  -attach "$W/font.ttf" -metadata:s:t mimetype=application/x-truetype-font -map 0:v -map 1:a -map 2:s \
+  -t 40 -c:v libx264 -pix_fmt yuv420p -c:a flac -c:s ass -y "$T/src/$name"
+PATH="$W/bin:$PATH" BIN="$W/upscaler" MODEL=stub MODEL_DIR="$W/models" WORKERS=2 CHUNK=150 WORK="$W/scratch" STATE="$W/state" FFDEC=ffmpeg \
+  "$HERE/libexec/upscale-worker" process "$T/src/$name" "$T/tgt/$name" >"$T/out" 2>&1
+streams(){ ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$T/tgt/$name" | sort | tr '\n' ' '; }
+video_start(){ ffprobe -v error -select_streams v -show_entries stream=start_time -of csv=p=0 "$T/tgt/$name"; }
+video_early(){ ffprobe -v error -show_entries packet=stream_index -of csv=p=0 "$T/tgt/$name" | head -200 | grep -c '^0'; }
+check "an apostrophe in the name reaches the target" '[ -s "$T/tgt/$name" ]'
+check "audio, subtitles and font survive" '[ "$(streams)" = "attachment audio subtitle video " ]'
+check "no frame is lost" '[ "$(ffprobe -v error -count_packets -select_streams v -show_entries stream=nb_read_packets -of csv=p=0 "$T/tgt/$name")" = 400 ]'
+check "the video starts at zero" '[ "$(video_start)" = 0.000000 ]'
+check "video packets come from the start, not after the audio" '[ "$(video_early)" -gt 50 ]'
+check "the mux waits for the slower stream, for ffmpeg versions that flush after 10 s" 'grep -q "^ffmpeg .*-f concat.*-max_interleave_delta 0" "$W/calls"'
+check "mkvmerge rewrites the file, for ffmpeg versions that start the video at 20 ms" 'grep -q "^mkvmerge " "$W/calls"'
+
 echo
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
