@@ -26,13 +26,15 @@ notify --register upscale-research "$R/start-loop.sh" \
   "overnight upscale optimisation loop: finished, or died early" 2>/dev/null || true
 
 read -r -d '' PROMPT <<'EOF' || true
-Run the overnight optimisation loop for this repo. Your instructions are
-research/PROGRAM.md — read it first, in full, then research/BASELINE.md. Follow
-PROGRAM.md exactly; it is the contract, not a suggestion.
+Run the overnight optimisation loop for this repo. Read your instructions first,
+in full: `git show 52075925fc1e:research/PROGRAM.md`, then
+`git show 52075925fc1e:research/BASELINE.md`, then what the first night found:
+https://github.com/bk-bf/upscale/issues/2. Follow PROGRAM.md exactly, except that
+findings go on that issue with gh-issue comment, never into a markdown file.
 
 Start with PROGRAM.md's "Setup" section: establish the baseline yourself (3
-repeats in regime A, 2 in regime B, then set-baseline.sh) and fill in
-BASELINE.md §3. Only then begin experimenting.
+repeats in regime A, 2 in regime B, then set-baseline.sh). Only then begin
+experimenting.
 
 The short version, so you cannot mistake the shape of the job:
 
@@ -61,9 +63,9 @@ pipeline SIGPIPEs the producer and pipefail calls that a failure; `pgrep -f X`
 over ssh matches the ssh command carrying X, so bracket it as `[X]`; and never
 edit a script while it is running, which corrupted a trial during setup.
 
-When guard.sh expires: write research/RESULTS.md as PROGRAM.md specifies,
-append the durable rows to PERFORMANCE-DATA.md in its data-only style, commit,
-and send exactly one notification:
+When guard.sh expires: post the report PROGRAM.md specifies as one comment on
+https://github.com/bk-bf/upscale/issues/2, commit, and send exactly one
+notification:
 
   notify upscale-research "upscale research done" "<one line: best structural win, its speedup in both regimes, trials run>"
 

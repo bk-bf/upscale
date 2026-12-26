@@ -53,7 +53,7 @@ while :; do
   revivals=$((revivals + 1))
   say "session state='${state:-unknown}' — reviving (#$revivals)"
   "$MON" steer "$ID" "You stopped, and the time guard has not expired — so the night is not over. \
-Re-read research/PROGRAM.md if you have lost the thread, check research/harness/guard.sh for how long is left \
+Re-read git show 52075925fc1e:research/PROGRAM.md if you have lost the thread, check research/harness/guard.sh for how long is left \
 and research/harness/pace.sh for what you may spend, then continue the loop from where results.tsv leaves off. \
 Do not restart the baseline if research/baseline.env already exists. Do not ask whether to continue." \
     >> "$LOG" 2>&1 || say "steer failed"
